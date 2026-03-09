@@ -9,6 +9,9 @@ BOT_TOKEN = os.getenv("BOT_TOKEN")
 MONGO_URI = os.getenv("MONGO_URI")
 MONGO_DB_NAME = os.getenv("MONGO_DB_NAME", "fbot")
 
+INDEX_CHANNELS = os.getenv("INDEX_CHANNELS", "").split(",") if os.getenv("INDEX_CHANNELS") else []
+INDEX_CHANNELS = [int(c) for c in INDEX_CHANNELS if c]
+
 app = Client("bot_session", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
 
 mongo_client = MongoClient(MONGO_URI)
@@ -22,7 +25,6 @@ def get_ext(name):
     return name.rsplit(".", 1)[1].lower() if "." in str(name) else "unknown"
 
 async def index_channel(client, channel_id):
-    channel = await client.get_chat(channel_id)
     indexed = 0
     batch = []
     
@@ -99,17 +101,25 @@ async def help_cmd(client, message):
 @app.on_message(filters.command("index"))
 async def index_cmd(client, message):
     if len(message.command) < 2:
-        await message.reply("Usage: /index -1001234567890")
-        return
+        if INDEX_CHANNELS:
+            channels = INDEX_CHANNELS
+        else:
+            await message.reply("Usage: /index -1001234567890\nOr set INDEX_CHANNELS in env vars")
+            return
+    else:
+        channels = [int(message.command[1])]
     
-    channel_id = int(message.command[1])
-    await message.reply(f"🔄 Starting to index channel {channel_id}...\nThis may take hours for 500k files.")
+    total_all = 0
+    for channel_id in channels:
+        await message.reply(f"🔄 Indexing channel {channel_id}...\nThis may take hours for 500k files.")
+        try:
+            total = await index_channel(client, channel_id)
+            total_all += total
+            await message.reply(f"✅ Indexed {total} files from {channel_id}")
+        except Exception as e:
+            await message.reply(f"❌ Error indexing {channel_id}: {str(e)}")
     
-    try:
-        total = await index_channel(client, channel_id)
-        await message.reply(f"✅ Done! Indexed {total} files from channel.")
-    except Exception as e:
-        await message.reply(f"❌ Error: {str(e)}")
+    await message.reply(f"🎉 Done! Total indexed: {total_all}")
 
 @app.on_message(filters.command("count"))
 async def count_cmd(client, message):
@@ -155,9 +165,13 @@ async def search_handler(client, message):
         
         await message.reply(text, reply_markup=InlineKeyboardMarkup(keyboard))
 
-@app.on_message(filters.chat_type.groups)
+@app.on_message(filters.chat_type.channel)
 async def new_file_handler(client, message):
     channel_id = message.chat.id
+    
+    if INDEX_CHANNELS and channel_id not in INDEX_CHANNELS:
+        return
+    
     batch = []
     
     if message.document:
